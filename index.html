@@ -150,8 +150,8 @@
 
   <!-- 4. 给其他 HTML 用 -->
   <div class="card">
-    <h2><span class="num">4</span>给其他 HTML 用（桥）</h2>
-    <p class="hint" style="margin-top:0">把这个页面当成你的「发信服务」：任何静态 HTML 贴下面那段代码，就能 <b>MailClient.send()</b> / <b>MailClient.sendCode()</b> 发信。先在本域名登录一次，令牌存在本机浏览器，所有连进来的页面共用；<b>次数不做限制</b>。</p>
+    <h2><span class="num">4</span>专属桥 · FJ 邮箱下载中心</h2>
+    <p class="hint" style="margin-top:0">本页已设为 <b>https://fjyouxiang.qd.je</b> 的专属发信桥：只有这个域名里的页面能调用，其他来源一律拒绝，<b>不用再点「保存白名单」</b>。贴下面那段代码就能 <b>MailClient.send()</b> / <b>MailClient.sendCode()</b> 发信；先在本页点一次「登录微软账户」，令牌存在本机浏览器；<b>次数不做限制</b>。</p>
     <label>桥地址（其他页面要连的就是这串）</label>
     <input id="bridgeHint" readonly style="background:#f8fafc;color:#475569;font-size:12px">
     <label for="allowOrigins">允许连接的页面来源（逗号分隔，* 表示不限制）</label>
@@ -166,7 +166,7 @@
       <div class="diag-head"><span>连接代码（内联，无外部文件）</span><button id="copySnip" type="button">复制</button></div>
       <pre id="snippet"></pre>
     </div>
-    <p class="hint">调用示例：<code>MailClient.sendCode('a@b.com')</code> 返回 <code>{code, expireAt}</code>；<code>MailClient.send(to, subject, text)</code>；<code>MailClient.ping()</code> 返回 <code>{logged, today, cap, cooldown}</code>。iframe 是隐藏的，不会改变别的页面外观。<br>⚠️ 白名单填 * 时任何页面都能借你这个浏览器里的登录态发信；正式用建议填成 <b>https://你的域名</b>。<br>🛡️ <b>防狂按</b>：总次数不限，但同邮箱 <span id="rateCd"></span> 秒冷却、每邮箱每天 <span id="ratePe"></span> 封、全站每天 <span id="rateCap"></span> 封，<b>发送成功才计 1 次，失败不扣</b>。改文件顶部 <code>RATE</code> 可调。验证码在前端生成回传，演示/低风险场景可用，生产请接服务端。</p>
+    <p class="hint">调用示例：<code>MailClient.sendCode('a@b.com')</code> 返回 <code>{code, expireAt}</code>；<code>MailClient.send(to, subject, text)</code>；<code>MailClient.ping()</code> 返回 <code>{logged, today, cap, cooldown}</code>。iframe 是隐藏的，不会改变别的页面外观。<br>✅ 已为 <b>https://fjyouxiang.qd.je</b> 开通专属桥，来源白名单已内置；除非你自己改成 *，其他域名调用都会返回 403。<br>🛡️ <b>防狂按</b>：总次数不限，但同邮箱 <span id="rateCd"></span> 秒冷却、每邮箱每天 <span id="ratePe"></span> 封、全站每天 <span id="rateCap"></span> 封，<b>发送成功才计 1 次，失败不扣</b>。改文件顶部 <code>RATE</code> 可调。验证码在前端生成回传，演示/低风险场景可用，生产请接服务端。</p>
   </div>
 
   <p id="status" class="status" role="status" aria-live="polite"></p>
@@ -574,8 +574,10 @@ $('sendRaw').onclick = async () => {
 
 
 /* ===== 桥模式：让其他 HTML 用 postMessage 调本页发信 ===== */
-const ALLOW_KEY = 'mail_client_allow_v1';
-function allowList() { return load(ALLOW_KEY, ['*']); }
+/* 专属桥：只认这一个站，别的来源一律 403。换 key 是为了让旧版存过的 * 不再生效 */
+const EXCLUSIVE_ORIGIN = 'https://fjyouxiang.qd.je';
+const ALLOW_KEY = 'mail_client_allow_v2_fj';
+function allowList() { return load(ALLOW_KEY, [EXCLUSIVE_ORIGIN]); }
 function originAllowed(o) { const a = allowList(); return a.includes('*') || a.includes(o); }
 function bridgeError(e) {
   const status = e.status ?? 0, body = e.body || e.message || '';
@@ -648,6 +650,8 @@ addEventListener('message', async ev => {
 (function () {
   $('bridgeHint').value = REDIRECT_URI || '（当前不是网页地址，先上传）';
   $('allowOrigins').value = allowList().join(', ');
+  saveFeedback('allowFb', true,
+    '专属白名单已内置生效：' + allowList().join('、') + '（其他来源一律 403，无需再点保存）', '');
   $('rateCd').textContent = RATE.cooldownSec;
   $('ratePe').textContent = RATE.perEmailDay;
   $('rateCap').textContent = RATE.dayCap;
