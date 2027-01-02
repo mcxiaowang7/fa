@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>无桥发信引擎 · FJ 邮箱</title>
+<style>
+body{margin:0;padding:18px;background:#f0f7ff;color:#0f172a;font:15px/1.6 system-ui,sans-serif}
+.card{background:#fff;border-radius:14px;padding:16px;margin:0 auto 14px;max-width:520px;box-shadow:0 2px 12px rgba(30,64,175,.08)}
+h1{font-size:20px;margin:0 0 6px}h2{font-size:15px;margin:0 0 10px}
+input,button{font:inherit;border-radius:9px;padding:10px 12px;box-sizing:border-box;width:100%}
+input{border:1px solid #cbd5e1;margin:6px 0 10px}
+button{border:0;background:#0284c7;color:#fff;font-weight:600;cursor:pointer}
+button.ghost{background:#e0f2fe;color:#0369a1;margin-top:8px}
+.hint{font-size:13px;color:#475569}code{background:#eef2ff;padding:1px 5px;border-radius:4px}
+#state{margin-top:12px;padding:10px;border-radius:9px;background:#f1f5f9;font-size:13px;white-space:pre-wrap;word-break:break-all}
+.ok{background:#dcfce7!important;color:#166534}.err{background:#fee2e2!important;color:#991b1b}
+</style></head><body>
+<div class="card"><h1>无桥发信引擎 ✉</h1>
+<p class="hint">没有 iframe、没有 github.io、没有白名单。登录就是一次全页跳转，回来后令牌存在本域名下，之后点「获取验证码」直接调 Microsoft Graph 发信。</p>
+<div id="state">初始化中…</div></div>
+<div class="card"><h2>① Azure 要填的重定向 URI</h2>
+<input id="uri" readonly style="background:#f8fafc;font-size:12px">
+<p class="hint">「发」应用 → 身份验证 → 单页应用程序 → <b>加一条</b>上面这串，逐字一致。平台必须是 SPA，不是 Web。</p>
+<button id="login" type="button">登录微软账户（一次）</button>
+<button id="logout" class="ghost" type="button">退出登录</button></div>
+<div class="card"><h2>② 发信测试</h2>
+<label>收件邮箱</label><input id="to" placeholder="a@qq.com" autocomplete="off">
+<button id="send" type="button">获取验证码（真发进邮箱）</button>
+<p class="hint">成功后看收件箱（含垃圾箱）和 Outlook「已发送」；<code>MailClient.sendCode()</code> 会把 6 位码返回给调用页做校验，页面本身不显示码。</p>
+<div id="out" class="hint" style="margin-top:10px"></div></div>
+<div class="card"><h2>③ 控制台自检</h2>
+<p class="hint"><code>MailClient.ping()</code> / <code>MailClient.redirectUri()</code> / <code>MailClient.lastSend()</code>。防狂按：同邮箱 60 秒、每邮箱每天 10 封、全站每天 200 封，成功才计数；主站那 5 次限额照旧由主站管。</p></div>
+<script>
+(function () {
+  'use strict';
+  var CLIENT_ID = '7278763c-f84e-49bc-9821-1b524339c671';
+  var AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
+  var SCOPES = 'openid profile offline_access User.Read Mail.Send';
+  var REDIRECT = location.origin + location.pathname;   // 与 Azure 注册的 SPA 重定向 URI 必须逐字一致
+  var TOK = 'fj_mail_tok_v2', PEND = 'fj_mail_pending_v2',
+      QUOTA = 'fj_mail_quota_v2', LAST = 'fj_mail_last_send_v2';
+  var RATE = { cooldownSec: 60, perEmailDay: 10, dayCap: 200 };
+  var VALID_FOR = 5 * 60 * 1000;
+
+  function ls(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem(k)); localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return null; } }
+  function b64url(buf) { var s = ''; new Uint8Array(buf).forEach(function (b) { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function rand(n) { var b = new Uint8Array(n || 32); crypto.getRandomValues(b); return b64url(b.buffer); }
+  function genCode() { var b = new Uint8Array(3); crypto.getRandomValues(b); return String((b[0] << 16 | b[1] << 8 | b[2]) % 1000000).padStart(6, '0'); }
+  function dayKey() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+  function quota() { var q = ls(QUOTA) || {}; if (q.day !== dayKey()) q = { day: dayKey(), list: [] }; return q; }
+  function rateCheck(to) {
+    var q = quota(), now = Date.now(), mine = q.list.filter(function (x) { return x.to === to; });
+    if (mine.length && now - mine[mine.length - 1].t < RATE.cooldownSec * 1000)
+      return '同邮箱 ' + RATE.cooldownSec + " 秒冷却中，请稍后再试";
+    if (mine.length >= RATE.perEmailDay) return '该邮箱今天已发 ' + RATE.perEmailDay + ' 封，明天再来';
+    if (q.list.length >= RATE.dayCap) return '全站今天已发 ' + RATE.dayCap + ' 封，已触顶';
+    return '';
+  }
+  function quotaUse(to) { var q = quota(); q.list.push({ to: to, t: Date.now() }); ls(QUOTA, q); }
+
+  /* 不依赖主站任何 DOM 的提示条：成功/失败都给一句明确的话 */
+  function toast(msg, bad) {
+    try {
+      var d = document.createElement('div');
+      d.textContent = (bad ? '❌ ' : '✅ ') + msg;
+      d.style.cssText = 'position:fixed;z-index:2147483647;left:12px;right:12px;top:12px;padding:12px 14px;' +
+        'border-radius:10px;font:14px/1.5 system-ui,sans-serif;color:#fff;box-shadow:0 6px 24px rgba(0,0,0,.25);' +
+        'background:' + (bad ? '#dc2626' : '#059669') + ';word-break:break-all';
+      document.body.appendChild(d);
+      setTimeout(function () { try { d.remove(); } catch (e) {} }, bad ? 9000 : 5000);
+    } catch (e) { console.log((bad ? '❌ ' : '✅ ') + msg); }
+    console.log((bad ? '❌ ' : '✅ ') + msg);
+  }
+  function diagnose(status, body) {
+    var b = String(body || '');
+    if (b.indexOf('AADSTS50020') >= 0) return ['应用只允许组织账户，个人 Outlook 进不去。', '应用注册 → 身份验证 → 受支持账户类型 → 改成「任何组织目录 + 个人 Microsoft 帐户」。'];
+    if (b.indexOf('AADSTS50011') >= 0 || b.indexOf('redirect_uri') >= 0) return ['重定向 URI 不匹配。', 'Azure 里这条 SPA URI 必须逐字等于：' + REDIRECT, '平台必须是「单页应用程序」，不是 Web。'];
+    if (status === 401 || b.indexOf('InvalidAuthenticationToken') >= 0) return ['令牌失效，请重新点一次「去发信页登录微软账户」。'];
+    if (status === 403) return ['权限不足：应用需 Microsoft Graph → 委托的权限 → Mail.Send，且登录时点过「接受」。'];
+    if (status === 429) return ['微软账户限流了（Outlook.com 有每日收件人上限），晚点再试。'];
+    if (status === 0) return ['网络请求没发出去，检查网络或换 WiFi。'];
+    return ['检查 Client ID、Mail.Send 权限、以及 Azure 的 SPA 重定向 URI。'];
+  }
+  function fail(msg, status, body, tips) {
+    var lines = (tips || diagnose(status, body)).slice();
+    if (body) lines.push('', '── 原始响应 ──', String(body).slice(0, 800));
+    console.warn('[无桥发信] ' + msg, lines.join('\n'));
+    toast(msg + '（详情见控制台）', true);
+    var e = new Error(msg); e.status = status; e.body = body; e.tips = lines; return e;
+  }
+
+  /* ===== 令牌：全在 https://fjyouxiang.qd.je 自己的存储里 ===== */
+  function stored() { return ls(TOK) || null; }
+  function hasToken() { return !!(stored() && stored().access); }
+  async function tokenRequest(form) {
+    var r = await fetch(AUTH + '/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form) });
+    var t = await r.text();
+    if (!r.ok) { var e = new Error('HTTP ' + r.status); e.status = r.status; e.body = t; throw e; }
+    return JSON.parse(t);
+  }
+  function storeToken(t) {
+    var old = stored() || {};
+    ls(TOK, { access: t.access_token, refresh: t.refresh_token || old.refresh || '', expires: Date.now() + (t.expires_in || 3600) * 1000 });
+  }
+  async function getToken() {
+    var t = stored();
+    if (!t || !t.access) return null;
+    if (t.expires - Date.now() > 60000) return t.access;
+    if (!t.refresh) return null;
+    try { var n = await tokenRequest({ grant_type: 'refresh_token', client_id: CLIENT_ID, refresh_token: t.refresh, scope: SCOPES }); storeToken(n); return n.access_token; }
+    catch (e) { ls(TOK, null); return null; }
+  }
+  async function challenge(v) {
+    if (!crypto.subtle) throw new Error('crypto.subtle 不可用：本页必须走 https');
+    var d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)); return b64url(d);
+  }
+  async function login(silent) {
+    var verifier = rand(48), state = rand(16);
+    sessionStorage.setItem('fj_pkce_v', verifier); sessionStorage.setItem('fj_pkce_s', state);
+    var q = new URLSearchParams({ client_id: CLIENT_ID, response_type: 'code', redirect_uri: REDIRECT,
+      response_mode: 'query', scope: SCOPES, state: state,
+      code_challenge: await challenge(verifier), code_challenge_method: 'S256' });
+    if (!silent) toast('正在跳到微软登录，同意后自动回到本页', false);
+    location.href = AUTH + '/authorize?' + q.toString();
+  }
+
+  /* ===== 真发信 ===== */
+  async function sendMail(to, subject, text, access) {
+    var body = { message: { subject: subject, body: { contentType: 'Text', content: text },
+      toRecipients: [{ emailAddress: { address: to } }] }, saveToSentItems: true };
+    var r = await fetch('https://graph.microsoft.com/v1.0/me/sendMail', {
+      method: 'POST', headers: { 'Authorization': 'Bearer ' + access, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    var t = await r.text();
+    if (!r.ok) throw fail('发信失败（HTTP ' + r.status + '）', r.status, t);
+    return r.status;
+  }
+  async function doSend(m) {
+    var access = await getToken();
+    if (!access) { throw fail('未登录微软账户', -1, '', ['点一次「去发信页登录微软账户」，同意后回来即可']); }
+    var code = m.method === 'sendCode' ? genCode() : '';
+    var subject = m.method === 'sendCode' ? (m.subject || '你的验证码') : (m.subject || '（无主题）');
+    var text = m.method === 'sendCode' ? ('验证码：' + code + '\n5 分钟内有效。若非本人操作请忽略。') : String(m.text || '');
+    var status = await sendMail(m.to, subject, text, access);
+    quotaUse(m.to);
+    var out = { ok: true, status: status, email: m.to, to: m.to,
+      code: code, expireAt: Date.now() + VALID_FOR };
+    ls(LAST, { to: m.to, t: Date.now(), ok: true });
+    toast('已发到 ' + m.to + '，请查收（含垃圾箱）；「已发送」里也有记录', false);
+    return out;
+  }
+
+  /* 没登录就点发送：把这次请求存好，跳登录，回来自动补发 */
+  function goLoginWithPending(m) {
+    ls(PEND, Object.assign({}, m, { t: Date.now() }));
+    login(true).catch(function (e) { fail('跳微软登录失败：' + (e.message || e), 0, ''); });
+    return new Promise(function () {});   // 页面马上卸载，挂起即可
+  }
+  async function withAuth(m) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m.to || '')) throw fail('收件邮箱不合法', 400, '');
+    var blocked = rateCheck(m.to);
+    if (blocked) throw fail(blocked, 429, '', ['防狂按：同邮箱 60 秒冷却、每邮箱每天 10 封、全站每天 200 封，发送成功才计数']);
+    if (!hasToken()) return goLoginWithPending(m);
+    try { return await doSend(m); }
+    catch (e) {
+      if (e.status === 401) { ls(TOK, null); return goLoginWithPending(m); }
+      throw e;
+    }
+  }
+
+  window.MailClient = {
+    ping: function () {
+      var q = quota();
+      return Promise.resolve({ ok: true, version: 2, mode: '无桥直连', bridge: REDIRECT,
+        redirectUri: REDIRECT, logged: hasToken(), quota: -1,
+        today: q.list.length, cap: RATE.dayCap, cooldown: RATE.cooldownSec,
+        hint: hasToken() ? '发信引擎已就绪，点获取验证码直接发' : '未登录：点一次「去发信页登录微软账户」' });
+    },
+    send: function (to, subject, text) { return withAuth({ method: 'send', to: String(to || '').trim(), subject: subject, text: text }); },
+    sendCode: function (to) { return withAuth({ method: 'sendCode', to: String(to || '').trim() }); },
+    quota: function () { return Promise.resolve({ ok: true, quota: -1 }); },
+    login: function () { return login(false).then(function () { return true; }); },
+    logout: function () { ls(TOK, null); toast('已退出微软登录', false); return Promise.resolve(true); },
+    redirectUri: function () { return REDIRECT; },
+    lastSend: function () { return ls(LAST) || null; }
+  };
+
+  /* ===== 从微软授权页回来 ===== */
+  (async function init() {
+    var q = new URLSearchParams(location.search);
+    if (q.get('error')) {
+      var d = q.get('error_description') || '';
+      fail('登录被拒绝：' + (d || q.get('error')), 0, d,
+        ['授权返回：' + q.get('error'), d, '', '· 个人邮箱请用 consumers 或 common',
+         '· 重定向 URI 必须是「单页应用程序」且逐字等于：' + REDIRECT]);
+      try { history.replaceState(null, '', REDIRECT); } catch (e) {}
+      return;
+    }
+    if (q.get('code')) {
+      if (q.get('state') !== sessionStorage.getItem('fj_pkce_s')) { toast('state 校验失败，请重新登录', true); }
+      else {
+        try {
+          var t = await tokenRequest({ grant_type: 'authorization_code', client_id: CLIENT_ID,
+            code: q.get('code'), redirect_uri: REDIRECT,
+            code_verifier: sessionStorage.getItem('fj_pkce_v'), scope: SCOPES });
+          storeToken(t);
+          toast('登录成功 ✅ 发信引擎已就绪', false);
+        } catch (e) { fail('换取令牌失败（HTTP ' + (e.status || 0) + '）', e.status || 0, e.body); }
+      }
+      try { history.replaceState(null, '', REDIRECT); } catch (e) {}
+    }
+    /* 自动补发跳登录前那一次发送 */
+    var p = ls(PEND);
+    if (p && Date.now() - (p.t || 0) < 10 * 60 * 1000) {
+      ls(PEND, null);
+      if (hasToken()) {
+        try { await doSend(p); } catch (e) { /* doSend 已提示 */ }
+      }
+    }
+    console.log('[无桥发信] 当前应填入 Azure 的 SPA 重定向 URI = ' + REDIRECT +
+      '　|　登录状态：' + (hasToken() ? '已就绪' : '未登录') + '　|　本机今日已发 ' + quota().list.length + ' 封');
+  })();
+})();
+</script>
+<script>
+(function(){
+ var $=function(i){return document.getElementById(i)};
+ $('uri').value=MailClient.redirectUri();
+ function st(t,bad){var e=$('state');e.textContent=t;e.className=bad?'err':'ok'}
+ function refresh(){MailClient.ping().then(function(p){
+   st('登录状态：'+(p.logged?'✅ 已就绪':'未登录')+'\n模式：'+p.mode+'\n重定向 URI：'+p.redirectUri+
+      '\n本机今日已发：'+p.today+' 封\n次数：不限 ∞（有防狂按限速）',!p.logged);});}
+ $('login').onclick=function(){MailClient.login()};
+ $('logout').onclick=function(){MailClient.logout().then(refresh)};
+ $('send').onclick=function(){
+   var to=$('to').value.trim();$('out').textContent='发送中…';
+   MailClient.sendCode(to).then(function(r){
+     $('out').textContent='✅ 已发到 '+r.email+'，HTTP '+r.status+'；验证码已返回给调用页（本页不显示）。';
+   },function(e){$('out').textContent='❌ '+(e.message||'失败')+'\n'+((e.tips||[]).join('\n'));});
+ };
+ setTimeout(refresh,600);
+})();
+</script>
+</body></html>
