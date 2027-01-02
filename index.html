@@ -34,10 +34,16 @@
   .status.ok { color: #059669; } .status.err { color: #dc2626; } .status.warn { color: #b45309; }
   .save-fb { display: block; margin: 8px 0 0; padding: 8px 10px; border-radius: 8px;
     font-size: 13px; font-weight: 600; line-height: 1.6; word-break: break-all; }
+  .save-fb.idle { background: #f8fafc; color: #64748b; border: 1px solid #e2e8f0; }
   .save-fb.ok { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
   .save-fb.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
-  .boot { margin: 0 0 13px; padding: 10px 12px; font-size: 13px; line-height: 1.6;
+  .boot { margin: 0 0 13px; padding: 12px 14px; font-size: 13px; line-height: 1.75;
     background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; border-radius: 9px; }
+  .boot b { display: block; font-size: 14px; margin-bottom: 5px; }
+  .boot ol { margin: 7px 0 7px; padding-left: 20px; }
+  .boot code { display: inline-block; padding: 2px 7px; margin: 3px 0; background: #fef3c7;
+    border-radius: 5px; font-size: 12px; word-break: break-all; color: #78350f; }
+  .boot a { color: #1d4ed8; font-weight: 600; word-break: break-all; }
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     padding: 11px 13px; border-radius: 10px; background: #eef2ff; font-size: 13px; margin-bottom: 13px; }
   .bar b { font-size: 14px; }
@@ -62,7 +68,19 @@
   <h1>邮件客户端</h1>
   <p class="lead">上传到你的域名，登录一次微软账户；本页能发信，<b>其他任意 HTML 贴一段代码连进来也能发</b>。单文件、无后端、无 SDK。</p>
 
-  <div id="boot" class="boot">⚠️ 脚本没有运行：平台过滤了 &lt;script&gt; 或禁用了内联脚本，这个页面无法工作。</div>
+  <div id="boot" class="boot">
+    <b>⚠️ 脚本没有运行 —— 是「打开方式」的问题，不是文件坏了</b>
+    你现在多半是在 <b>APP 内置预览器 / 代码查看器 / 带 sandbox 的容器</b> 里打开这个 HTML。这类环境会过滤 <code>&lt;script&gt;</code> 或禁用内联脚本，所以页面只剩这段静态提示；发信、登录微软账户都不可能在预览器里完成。
+    <ol>
+      <li>用 <b>系统浏览器</b>（Chrome / Safari）打开真实网址：<br>
+        <a href="https://mcxiaowang7.github.io/fa/">https://mcxiaowang7.github.io/fa/</a></li>
+      <li>能看到下面的「登录微软账户」按钮，就说明脚本跑起来了，上面这段黄条会自动消失</li>
+      <li>如果你是在自己网站里嵌的发信桥，也要用系统浏览器打开你的网站，别在预览器里点发送</li>
+    </ol>
+    <code>https://bright-kitten-48eecf.netlify.app/</code>（Netlify 备用地址，同样要用系统浏览器打开）
+    <br>用系统浏览器打开后<b>这条黄条还在</b> → 把那一屏截给我，并看页面下方「诊断信息」里的报错。
+  </div>
+  <noscript><div class="boot"><b>⚠️ 浏览器禁用了 JavaScript</b><br>本页必须允许 JavaScript 才能登录微软账户并发信。请在浏览器设置里开启，或换系统浏览器打开 <code>https://mcxiaowang7.github.io/fa/</code>。</div></noscript>
 
   <div class="bar">
     <span id="acct">未登录</span>
@@ -85,6 +103,18 @@
       </select>
       <button id="saveCfg" class="wide" type="button">保存配置</button>
       <p id="cfgFb" class="save-fb" hidden></p>
+
+      <label for="tokInsert">微软令牌（发送验证码用的那张 access token）</label>
+      <p id="tokState" class="save-fb"></p>
+      <div class="row">
+        <input id="tokInsert" type="password" placeholder="粘贴 eyJ0eXAi… 开头的令牌，可留空走登录" autocomplete="off">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="insertTok" type="button">插入微软令牌</button>
+        <button id="clearTok" class="ghost" type="button">清除</button>
+      </div>
+      <p id="tokFb" class="save-fb" hidden></p>
+      <p class="hint">发送验证码时，这令牌会插进 <code>Authorization: Bearer &lt;令牌&gt;</code> 去调 Microsoft Graph <code>/me/sendMail</code>。正常点「登录微软账户」就有，<b>这栏留空即可</b>；只有桥页被别的域名当隐藏 iframe 嵌、浏览器拦了第三方存储读不到登录态时，才手动插一张。令牌约 1 小时过期，过期要重新插入或登录一次。<b>别把 Client ID 或客户端密码粘进来</b>。</p>
       <p class="hint">当前应用受众是「所有 Microsoft 帐户用户」，账户类型选 <b>仅限个人 Outlook / Hotmail</b>（别选「仅单个租户」，事后改会报 requestedAccessTokenVersion 无效）；重定向 URI 平台选<b>单页应用程序(SPA)</b>，填本页完整地址 <b id="redirectHint"></b>；API 权限加 Microsoft Graph → 委托权限 → <b>Mail.Send</b>。<b>不需要客户端密码</b>。<br>换应用时把<b>新 Client ID</b> 填进上面输入框并点「保存配置」即可（页面填的优先，存在本机浏览器）。</p>
     </details>
   </div>
@@ -166,7 +196,15 @@ const SCOPES = 'openid profile email offline_access https://graph.microsoft.com/
 
 /* ===== 工具 ===== */
 const $ = id => document.getElementById(id);
+/* 先移除提示：只要本脚本被执行过，黄条就该消失。
+   之后再抛错时，把错误写进状态栏，便于区分「完全没跑」和「跑了但中途出错」。 */
 $('boot').remove();
+addEventListener('error', function (ev) {
+  try {
+    const s = $('status');
+    if (s) { s.textContent = '❌ 脚本出错：' + (ev.message || '未知错误') + '（第 ' + (ev.lineno || '?') + ' 行），请把这行发给作者'; s.className = 'status err'; }
+  } catch (e) {}
+});
 const isWeb = location.protocol === 'http:' || location.protocol === 'https:';
 const isFile = !isWeb;
 const origin = isFile ? '（本地文件，非网页地址）' : location.origin;
@@ -177,7 +215,8 @@ $('env').textContent = isWeb
   : '当前是本地文件（' + location.protocol + '），不是网址，不能填进 Azure 重定向 URI。';
 
 const CFG_KEY = 'mail_client_cfg_v3', TOK_KEY = 'mail_client_tok', OTP_KEY = 'mail_client_otp',
-      LOG_KEY = 'mail_client_log', QUOTA_KEY = 'mail_client_quota';
+      LOG_KEY = 'mail_client_log', QUOTA_KEY = 'mail_client_quota',
+      TOK_INSERT_KEY = 'mail_client_tok_insert';   // 手动「插入微软令牌」
 function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } }
 function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 function setStatus(msg, type) { $('status').textContent = msg; $('status').className = 'status' + (type ? ' ' + type : ''); }
@@ -315,7 +354,56 @@ function storeToken(t) {
                   expires: Date.now() + (t.expires_in || 3600) * 1000 });
   renderAcct();
 }
+async /* 手动插入的微软令牌优先（用于 iframe 第三方存储被拦、读不到登录态的场景） */
+function insertedToken() {
+  const s = load(TOK_INSERT_KEY, null);
+  if (!s || !s.access) return null;
+  return { access: s.access, expires: s.expires || 0, from: 'inserted' };
+}
+/* 父页推来的令牌：存在内存里，绕开「第三方 iframe 存储被拦」 */
+let pushedTok = null;
+function pushToken(rec) {
+  if (!rec || !rec.access) return false;
+  pushedTok = { access: rec.access, refresh: rec.refresh || '', expires: rec.expires || Date.now() + 3600 * 1000 };
+  try { save(TOK_KEY, pushedTok); } catch (e) {}
+  renderAcct();
+  return true;
+}
+function hasToken() {
+  const i = insertedToken();
+  return !!(i && i.expires - Date.now() > 60000) ||
+         !!(pushedTok && pushedTok.access) || !!load(TOK_KEY, {}).access;
+}
+function tokenSource() {
+  const i = insertedToken();
+  if (i && i.expires - Date.now() > 60000) return '手动插入';
+  if (pushedTok && pushedTok.access) return '父页推送';
+  return load(TOK_KEY, {}).access ? '微软登录' : '无';
+}
 async function getToken() {
+  if (pushedTok && pushedTok.access) {
+    if (pushedTok.expires - Date.now() > 60000) return pushedTok.access;
+    if (pushedTok.refresh) {
+      const n = await tokenRequest({ grant_type: 'refresh_token', client_id: getCfg().clientID,
+        refresh_token: pushedTok.refresh, scope: SCOPES });
+      pushToken({ access: n.access_token, refresh: n.refresh_token || pushedTok.refresh,
+                  expires: Date.now() + (n.expires_in || 3600) * 1000 });
+      return n.access_token;
+    }
+    const e = new Error('父页推送的令牌已过期，请在调用页点一次「登录微软账户」');
+    e.status = -1; e.tips = ['令牌约 1 小时过期，父页没有拿到 refresh_token 时无法自动续。',
+      '· 在调用页重新点一次登录，或把 index.html 放到调用页同域名下（最稳）'];
+    throw e;
+  }
+  const ins = insertedToken();
+  if (ins) {
+    if (ins.expires - Date.now() > 60000) return ins.access;
+    const e = new Error('手动插入的微软令牌已过期（约 1 小时），请重新插入或点「登录微软账户」');
+    e.status = -1; e.tips = ['插入的令牌过期了，不会自动刷新（手动令牌没有 refresh_token）。',
+      '· 重新粘一张新的 access token 点「插入微软令牌」',
+      '· 或点右上角「登录微软账户」，之后这栏可清空'];
+    throw e;
+  }
   const t = load(TOK_KEY, {});
   if (!t.access) throw Object.assign(new Error('未登录'), { status: -1 });
   if (t.expires - Date.now() > 60000) return t.access;
@@ -332,11 +420,46 @@ function renderAcct() {
     let who = '已登录';
     try { const p = JSON.parse(atob(t.access.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
       who = p.preferred_username || p.email || who; } catch (e) {}
-    $('acct').textContent = who;
+    $('acct').textContent = who + (tokenSource() === '手动插入' ? '（插入令牌）' : '');
     $('loginBtn').textContent = '重新登录';
-  } else { $('acct').textContent = '未登录'; $('loginBtn').textContent = '登录微软账户'; }
+  } else { $('acct').textContent = tokenSource() === '手动插入' ? '已插入微软令牌' : '未登录'; $('loginBtn').textContent = '登录微软账户'; }
 }
-$('loginBtn').onclick = () => { save(TOK_KEY, {}); login(); };
+$('loginBtn').onclick = () => { save(TOK_KEY, {}); save(TOK_INSERT_KEY, null); pushedTok = null; login(); };
+
+/* ===== 插入 / 清除微软令牌 ===== */
+function renderTok() {
+  const s = load(TOK_INSERT_KEY, null);
+  const left = s && s.expires ? Math.max(0, Math.ceil((s.expires - Date.now()) / 60000)) : 0;
+  $('tokState').textContent = s && s.access
+    ? (left > 0 ? '✅ 已插入微软令牌 · 约 ' + left + ' 分钟后过期 · 发送时用它' : '⚠️ 插入的令牌已过期，请重新插入或登录')
+    : '未插入 · 走「登录微软账户」的令牌';
+  $('tokState').className = 'save-fb ' + (s && s.access ? (left > 0 ? 'ok' : 'err') : 'idle');
+}
+$('insertTok').onclick = () => {
+  const raw = $('tokInsert').value.trim();
+  if (!raw) { saveFeedback('tokFb', false, '', '令牌是空的。留空就表示不插入、走登录；要插入请粘贴 eyJ 开头的 access token'); return; }
+  if (!/^ey[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\./.test(raw)) {
+    saveFeedback('tokFb', false, '', '这不像微软 access token（应是 eyJ… 开头的三段式 JWT）。别把 Client ID / 客户端密码 / 验证码粘进来'); return;
+  }
+  let exp = 0, who = '';
+  try {
+    const p = JSON.parse(atob(raw.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    exp = (p.exp || 0) * 1000; who = p.preferred_username || p.email || '';
+  } catch (e) {}
+  const final = exp ? exp : Date.now() + 3600 * 1000;   // 读不到 exp 就按 1 小时算
+  const rec = { access: raw, expires: final };
+  const ok = save(TOK_INSERT_KEY, rec) && verifySaved(TOK_INSERT_KEY, rec);
+  $('tokInsert').value = '';
+  saveFeedback('tokFb', ok,
+    '微软令牌已插入' + (who ? '（' + who + '）' : '') + '，约 ' + Math.round((final - Date.now()) / 60000) +
+    ' 分钟内发送验证码会把它插进 Bearer 头', ok ? '' : STORE_TIP);
+  renderAcct(); renderTok();
+};
+$('clearTok').onclick = () => {
+  save(TOK_INSERT_KEY, null);
+  saveFeedback('tokFb', true, '已清除插入的令牌，改回用「登录微软账户」的令牌', '');
+  renderAcct(); renderTok();
+};
 
 /* ===== 邮件客户端：像 emailjs.send() 一样一句话发信 ===== */
 const MailClient = {
@@ -366,7 +489,8 @@ function diagnose(status, body) {
     '· 确认重定向 URI 在 Azure 里是「单页应用程序(SPA)」类型，且地址与本页完全一致',
     '· 检查平台 CSP 是否禁了跨域 fetch，关掉广告拦截',
     '· file:// 打开不行，必须用 https://你的域名'];
-  if (status === -1) return ['还没登录或登录已过期，点右上角「登录微软账户」。',
+  if (status === -1) return ['没有可用的微软令牌（发送验证码就靠它）。',
+    '· 点右上角「登录微软账户」，或在本页第 1 步「微软令牌」栏插入一张 access token',
     '· 若本页被别的域名当隐藏 iframe 嵌着，浏览器会拦第三方存储，令牌读不到',
     '· 用同一个浏览器在本页自己的标签页登录一次；最稳是让桥页和调用页同一个域名'];
   if (status === 400 && (t.includes('redirect_uri') || t.includes('invalid_client'))) return ['应用注册配置不对（400）。',
@@ -396,7 +520,7 @@ async function doSend(to, subject, content, okMsg, btn) {
   try {
     const r = await MailClient.send(to, subject, content);
     quotaUse(to);
-    setStatus(okMsg, 'ok'); addLog(okMsg + '（HTTP ' + r.status + '）', true);
+    setStatus(okMsg, 'ok'); addLog(okMsg + '（HTTP ' + r.status + ' · Bearer 已插入·' + tokenSource() + '）', true);
     return true;
   } catch (err) {
     const status = err.status ?? 0, body = err.body || err.message;
@@ -469,20 +593,28 @@ addEventListener('message', async ev => {
   const out = { __mc: 1, id: m.id };
   try {
     if (!isWeb) throw Object.assign(new Error('桥必须挂在 https 地址上'), { status: 0 });
-    if (m.method === 'ping') {
+    if (m.method === 'setToken') {
+      const ok = pushToken({ access: String(m.access || ''), refresh: String(m.refresh || ''),
+                             expires: Number(m.expires || 0) });
+      if (!ok) { const e = new Error('令牌为空'); e.status = 400;
+        e.tips = ['父页推来的令牌是空的，请在调用页点一次「登录微软账户」']; throw e; }
+      addLog('[桥] 已接收父页推送的微软令牌，可以发信了', true);
+      out.result = { ok: true, logged: true, tokenSource: '父页推送' };
+    } else if (m.method === 'ping') {
       const s = rateState();
       out.result = { ok: true, version: 1, bridge: REDIRECT_URI,
-                     logged: !!load(TOK_KEY, {}).access, quota: quotaLeft(),
+                     logged: hasToken(), quota: quotaLeft(), tokenSource: tokenSource(),
                      today: s.total, cap: RATE.dayCap, cooldown: RATE.cooldownSec };
     } else if (m.method === 'send' || m.method === 'sendCode') {
       const to = String(m.to || '').trim();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw Object.assign(new Error('收件邮箱不合法'), { status: 400 });
       const blocked = rateCheck(to);
       if (blocked) { const e = new Error(blocked); e.status = 429; e.tips = rateTips(blocked); throw e; }
-      if (!load(TOK_KEY, {}).access) {
-        const e = new Error('桥里读不到登录令牌'); e.status = -1;
-        e.tips = ['桥页活着但没拿到令牌。最常见原因：它被别的域名当隐藏 iframe 嵌入，浏览器拦了第三方存储。',
+      if (!hasToken()) {
+        const e = new Error('桥里读不到微软令牌'); e.status = -1;
+        e.tips = ['桥页活着但没有发送验证码用的微软令牌。最常见原因：它被别的域名当隐藏 iframe 嵌入，浏览器拦了第三方存储。',
           '· 用同一个浏览器，在「自己的标签页」打开 ' + REDIRECT_URI + ' 登录一次',
+          '· 或在本页第 1 步「微软令牌」栏粘贴 access token 点「插入微软令牌」',
           '· 根治办法：把本文件放到调用页同一个域名下（如 https://你的域名/mail/index.html），iframe 就不再是第三方'];
         throw e;
       }
@@ -495,7 +627,7 @@ addEventListener('message', async ev => {
       const r = await MailClient.send(to, subject, text);
       quotaUse(to);
       const expireAt = Date.now() + VALID_FOR;
-      addLog('[桥] ' + (m.method === 'sendCode' ? '验证码' : '邮件') + ' → ' + to, true);
+      addLog('[桥] ' + (m.method === 'sendCode' ? '验证码' : '邮件') + ' → ' + to + '（Bearer 已插入·' + tokenSource() + '）', true);
       out.result = m.method === 'sendCode'
         ? { ok: true, status: r.status, email: to, code, expireAt }
         : { ok: true, status: r.status, to };
@@ -555,30 +687,41 @@ addEventListener('message', async ev => {
   $('snippet').textContent =
 "<script>\n" +
 "(function(){\n" +
-"  var B='" + B + "';\n" +
+"  var B='" + B + "', BO=new URL(B).origin;\n" +
 "  var f=document.createElement('iframe');\n" +
 "  f.src=B; f.style.cssText='position:absolute;width:0;height:0;border:0';\n" +
 "  document.body.appendChild(f);\n" +
-"  var n=1,w={};\n" +
+"  var n=1,w={},TK='fj_mail_tok_v1',T=null;\n" +
+"  function ls(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k));localStorage.setItem(k,JSON.stringify(v));}catch(e){return null;}}\n" +
+"  T=ls(TK);\n" +
 "  addEventListener('message',function(e){\n" +
+"    if(e.data&&e.data.__mc===2&&e.data.type==='token'&&e.origin===BO){\n" +
+"      T={access:e.data.access,refresh:e.data.refresh,expires:e.data.expires};ls(TK,T);push();return;\n" +
+"    }\n" +
 "    if(!e.data||e.data.__mc!==1||e.source!==f.contentWindow)return;\n" +
-"    var p=w[e.data.id]; if(!p)return; delete w[e.data.id];\n" +
+"    var p=w[e.data.id];if(!p)return;delete w[e.data.id];\n" +
 "    e.data.error?p.rej(e.data.error):p.res(e.data.result);\n" +
 "  });\n" +
 "  function call(m,d){return new Promise(function(res,rej){\n" +
-"    var id=n++; w[id]={res:res,rej:rej};\n" +
-"    f.contentWindow.postMessage(Object.assign({__mc:1,id:id,method:m},d||{}),'*');\n" +
-"    setTimeout(function(){if(w[id]){delete w[id];rej({message:'桥没响应，先打开 '+B+' 登录一次'})}},15000);\n" +
+"    var id=n++;w[id]={res:res,rej:rej};\n" +
+"    f.contentWindow.postMessage(Object.assign({__mc:1,id:id,method:m},d||{}),BO);\n" +
+"    setTimeout(function(){if(w[id]){delete w[id];rej({message:'桥没响应，先点登录按钮'});}},15000);\n" +
 "  });}\n" +
+"  function push(){return T&&T.access?call('setToken',{access:T.access,refresh:T.refresh,expires:T.expires}):Promise.resolve(null);}\n" +
+"  function retry(i){if(i>5)return;setTimeout(function(){push().catch(function(){});retry(i+1);},700*(i+1));}\n" +
+"  f.addEventListener('load',function(){push().catch(function(){});});\n" +
+"  retry(0);\n" +
 "  window.MailClient={\n" +
 "    ping:function(){return call('ping')},\n" +
 "    send:function(to,subject,text){return call('send',{to:to,subject:subject,text:text})},\n" +
 "    sendCode:function(to){return call('sendCode',{to:to})},\n" +
-"    quota:function(){return call('quota')}\n" +
+"    quota:function(){return call('quota')},\n" +
+"    login:function(){var x=window.open(B,'_blank');return x?Promise.resolve(true):Promise.reject({message:'弹窗被拦截，请允许本站弹窗'});},\n" +
+"    pushToken:push\n" +
 "  };\n" +
 "})();\n" +
 "</" + "script>\n" +
-"<!-- 用：MailClient.sendCode('a@b.com').then(r=>console.log(r.code)) -->";
+"<!-- 用：绿色按钮调 MailClient.login() 弹窗登录拿令牌；之后 MailClient.sendCode('a@b.com') 就能真发信 -->";
   $('copySnip').onclick = () => {
     const p = navigator.clipboard && navigator.clipboard.writeText($('snippet').textContent);
     if (!p) { $('copySnip').textContent = '请长按选择'; return; }
@@ -590,7 +733,13 @@ addEventListener('message', async ev => {
 const IS_POPUP = !!window.opener;
 function notifyParent() {
   if (!IS_POPUP) return;
-  try { window.opener.postMessage({ __mc: 2, type: 'logged' }, '*'); } catch (e) {}
+  const t = pushedTok || load(TOK_KEY, {});
+  if (!t.access) return;
+  /* 目标窗口就是 opener 自己；'*' 只表示不校验目标 origin，不是广播。
+     从微软授权页跳回来时 referrer 是 login.microsoftonline.com，不能用它当 origin。
+     安全性由父页的 e.origin === 桥 origin 校验 + 桥页来源白名单共同保证。 */
+  try { window.opener.postMessage({ __mc: 2, type: 'token',
+    access: t.access, refresh: t.refresh || '', expires: t.expires || 0, bridge: REDIRECT_URI }, '*'); } catch (e) {}
 }
 /* ===== 回调处理 ===== */
 (async function init() {
@@ -630,8 +779,8 @@ function notifyParent() {
       '', '只想在电脑上验证：把文件放进文件夹执行 python3 -m http.server 8000，',
       '浏览器开 http://localhost:8000/邮件客户端.html，Azure 里填 http://localhost 即可。']);
   }
-  renderAcct(); renderLog(); renderQuota(); tick();
-  if (IS_POPUP && load(TOK_KEY, {}).access) { notifyParent();
+  renderAcct(); renderLog(); renderQuota(); renderTok(); tick();
+  if (IS_POPUP && hasToken()) { notifyParent();
     setStatus('登录完成，可关闭本窗口', 'ok'); setTimeout(() => { try { window.close(); } catch (e) {} }, 1200); }
 })();
 </script>
