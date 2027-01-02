@@ -151,7 +151,7 @@
   <!-- 4. 给其他 HTML 用 -->
   <div class="card">
     <h2><span class="num">4</span>专属桥 · FJ 邮箱下载中心</h2>
-    <p class="hint" style="margin-top:0">本页已设为 <b>https://fjyouxiang.qd.je</b> 的专属发信桥：只有这个域名里的页面能调用，其他来源一律拒绝，<b>不用再点「保存白名单」</b>。贴下面那段代码就能 <b>MailClient.send()</b> / <b>MailClient.sendCode()</b> 发信；先在本页点一次「登录微软账户」，令牌存在本机浏览器；<b>次数不做限制</b>。</p>
+    <p class="hint" style="margin-top:0">本页已设为 <b>https://fjyouxiang.qd.je</b> 的专属发信桥：只有这个域名里的页面能调用，其他来源一律 403，<b>不用再点「保存白名单」</b>。把本文件放到该域名下（如 <b>/fa/index.html</b>）后，主站<b>连接上就能发</b>：先在本页点一次「登录微软账户」，同域 iframe 自动读到令牌，之后 <b>MailClient.sendCode()</b> 直接可用；<b>次数不做限制</b>。</p>
     <label>桥地址（其他页面要连的就是这串）</label>
     <input id="bridgeHint" readonly style="background:#f8fafc;color:#475569;font-size:12px">
     <label for="allowOrigins">允许连接的页面来源（逗号分隔，* 表示不限制）</label>
@@ -575,10 +575,21 @@ $('sendRaw').onclick = async () => {
 
 /* ===== 桥模式：让其他 HTML 用 postMessage 调本页发信 ===== */
 /* 专属桥：只认这一个站，别的来源一律 403。换 key 是为了让旧版存过的 * 不再生效 */
+/* 专属桥：只认 fjyouxiang.qd.je 这一个站（http / https 都认，避免协议不匹配误判）。
+   换 key 是为了让旧版存过的 * 不再生效。 */
 const EXCLUSIVE_ORIGIN = 'https://fjyouxiang.qd.je';
+const EXCLUSIVE_HOST = 'fjyouxiang.qd.je';
 const ALLOW_KEY = 'mail_client_allow_v2_fj';
-function allowList() { return load(ALLOW_KEY, [EXCLUSIVE_ORIGIN]); }
-function originAllowed(o) { const a = allowList(); return a.includes('*') || a.includes(o); }
+const EXCLUSIVE_DEFAULT = ['https://' + EXCLUSIVE_HOST, 'http://' + EXCLUSIVE_HOST];
+function allowList() { return load(ALLOW_KEY, EXCLUSIVE_DEFAULT); }
+function originAllowed(o) {
+  const a = allowList();
+  if (a.includes('*') || a.includes(o)) return true;
+  /* 兜底：只允许这个主机名，且必须是浏览器给的合法 origin */
+  try { const u = new URL(o); return (u.protocol === 'https:' || u.protocol === 'http:') &&
+    u.hostname === EXCLUSIVE_HOST && a.some(x => { try { return new URL(x).hostname === EXCLUSIVE_HOST; } catch(e){ return false; } }); }
+  catch (e) { return false; }
+}
 function bridgeError(e) {
   const status = e.status ?? 0, body = e.body || e.message || '';
   return { status, message: (status === -1 ? '未登录' : status === 429 && e.tips ? '被防狂按拦截' : 'HTTP ' + status), body,
@@ -589,7 +600,8 @@ addEventListener('message', async ev => {
   if (!m || m.__mc !== 1 || !m.id || !ev.source) return;
   if (!originAllowed(ev.origin)) {
     ev.source.postMessage({ __mc: 1, id: m.id, error: { status: 403,
-      message: '来源不在白名单：' + ev.origin, tips: ['到第 4 步把该来源加进白名单，或填 *'] } }, '*');
+      message: '来源不在白名单：' + ev.origin, tips: ['本页是 https://' + EXCLUSIVE_HOST + ' 的专属桥，只放行该域名（http/https 均可）',
+        '其他站点的调用一律 403；如确需放行，到第 4 步把来源加进白名单'] } }, '*');
     return;
   }
   const out = { __mc: 1, id: m.id };
@@ -604,9 +616,14 @@ addEventListener('message', async ev => {
       out.result = { ok: true, logged: true, tokenSource: '父页推送' };
     } else if (m.method === 'ping') {
       const s = rateState();
+      const logged = hasToken();
       out.result = { ok: true, version: 1, bridge: REDIRECT_URI,
-                     logged: hasToken(), quota: quotaLeft(), tokenSource: tokenSource(),
-                     today: s.total, cap: RATE.dayCap, cooldown: RATE.cooldownSec };
+                     logged: logged, quota: quotaLeft(), tokenSource: tokenSource(),
+                     today: s.total, cap: RATE.dayCap, cooldown: RATE.cooldownSec,
+                     exclusive: EXCLUSIVE_HOST, needLogin: !logged,
+                     hint: logged ? '专属桥已就绪，连接即可发信'
+                       : '桥已连上但缺微软令牌：请在浏览器直接打开 ' + REDIRECT_URI + ' 点「登录微软账户」一次；' +
+                         '若桥与本站不同域，iframe 读不到令牌，请把本文件放到 https://' + EXCLUSIVE_HOST + '/fa/index.html 同域部署后连接即用' };
     } else if (m.method === 'send' || m.method === 'sendCode') {
       const to = String(m.to || '').trim();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw Object.assign(new Error('收件邮箱不合法'), { status: 400 });
@@ -614,10 +631,11 @@ addEventListener('message', async ev => {
       if (blocked) { const e = new Error(blocked); e.status = 429; e.tips = rateTips(blocked); throw e; }
       if (!hasToken()) {
         const e = new Error('桥里读不到微软令牌'); e.status = -1;
-        e.tips = ['桥页活着但没有发送验证码用的微软令牌。最常见原因：它被别的域名当隐藏 iframe 嵌入，浏览器拦了第三方存储。',
-          '· 用同一个浏览器，在「自己的标签页」打开 ' + REDIRECT_URI + ' 登录一次',
-          '· 或在本页第 1 步「微软令牌」栏粘贴 access token 点「插入微软令牌」',
-          '· 根治办法：把本文件放到调用页同一个域名下（如 https://你的域名/mail/index.html），iframe 就不再是第三方'];
+        e.tips = ['桥已连上，但读不到微软令牌 —— 多半是被别的域名当隐藏 iframe 嵌入、浏览器拦了第三方存储。',
+          '· 用同一个浏览器，直接在自己的标签页打开 ' + REDIRECT_URI + ' 点「登录微软账户」一次',
+          '· 想「只要连接就能发」：把本文件放到 https://' + EXCLUSIVE_HOST + '/fa/index.html（同域），',
+          '  主站把桥地址改成这串、Azure 加一条对应 SPA 重定向 URI，登录一次后 iframe 同域自动读到令牌',
+          '· 或在本页第 1 步「微软令牌」栏粘贴 access token 点「插入微软令牌」'];
         throw e;
       }
       const code = m.method === 'sendCode' ? genCode() : '';
@@ -709,7 +727,7 @@ addEventListener('message', async ev => {
 "  function call(m,d){return new Promise(function(res,rej){\n" +
 "    var id=n++;w[id]={res:res,rej:rej};\n" +
 "    f.contentWindow.postMessage(Object.assign({__mc:1,id:id,method:m},d||{}),BO);\n" +
-"    setTimeout(function(){if(w[id]){delete w[id];rej({message:'桥没响应，先点登录按钮'});}},15000);\n" +
+"    setTimeout(function(){if(w[id]){delete w[id];rej({message:'桥没响应（30秒超时）：多半是 iframe 里的桥页没加载出来，先直接用浏览器打开 '+B+' 看一眼'});}},30000);\n" +
 "  });}\n" +
 "  function push(){return T&&T.access?call('setToken',{access:T.access,refresh:T.refresh,expires:T.expires}):Promise.resolve(null);}\n" +
 "  function retry(i){if(i>5)return;setTimeout(function(){push().catch(function(){});retry(i+1);},700*(i+1));}\n" +
@@ -744,6 +762,10 @@ function notifyParent() {
      安全性由父页的 e.origin === 桥 origin 校验 + 桥页来源白名单共同保证。 */
   try { window.opener.postMessage({ __mc: 2, type: 'token',
     access: t.access, refresh: t.refresh || '', expires: t.expires || 0, bridge: REDIRECT_URI }, '*'); } catch (e) {}
+  /* 同域部署时顺手写回父页自己的存储：这样父页、iframe、顶层标签页共用一份令牌，
+     「连接即可发信」不再依赖弹窗回传这一条路径。 */
+  try { if (window.opener.location.origin === location.origin)
+    window.opener.localStorage.setItem(TOK_KEY, JSON.stringify(t)); } catch (e) {}
 }
 /* ===== 回调处理 ===== */
 (async function init() {
