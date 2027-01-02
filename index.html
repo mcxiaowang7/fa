@@ -354,7 +354,7 @@ function storeToken(t) {
                   expires: Date.now() + (t.expires_in || 3600) * 1000 });
   renderAcct();
 }
-async /* 手动插入的微软令牌优先（用于 iframe 第三方存储被拦、读不到登录态的场景） */
+/* 手动插入的微软令牌优先（用于 iframe 第三方存储被拦、读不到登录态的场景） */
 function insertedToken() {
   const s = load(TOK_INSERT_KEY, null);
   if (!s || !s.access) return null;
