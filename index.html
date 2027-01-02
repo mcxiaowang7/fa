@@ -32,6 +32,10 @@
   .hint { margin: 8px 0 0; font-size: 12px; color: #94a3b8; line-height: 1.7; }
   .status { margin: 12px 0 0; font-size: 13px; line-height: 1.6; min-height: 18px; }
   .status.ok { color: #059669; } .status.err { color: #dc2626; } .status.warn { color: #b45309; }
+  .save-fb { display: block; margin: 8px 0 0; padding: 8px 10px; border-radius: 8px;
+    font-size: 13px; font-weight: 600; line-height: 1.6; word-break: break-all; }
+  .save-fb.ok { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+  .save-fb.err { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
   .boot { margin: 0 0 13px; padding: 10px 12px; font-size: 13px; line-height: 1.6;
     background: #fffbeb; color: #92400e; border: 1px solid #fcd34d; border-radius: 9px; }
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
@@ -80,6 +84,7 @@
         <option value="organizations">仅工作/学校账户</option>
       </select>
       <button id="saveCfg" class="wide" type="button">保存配置</button>
+      <p id="cfgFb" class="save-fb" hidden></p>
       <p class="hint">当前应用受众是「所有 Microsoft 帐户用户」，账户类型选 <b>仅限个人 Outlook / Hotmail</b>（别选「仅单个租户」，事后改会报 requestedAccessTokenVersion 无效）；重定向 URI 平台选<b>单页应用程序(SPA)</b>，填本页完整地址 <b id="redirectHint"></b>；API 权限加 Microsoft Graph → 委托权限 → <b>Mail.Send</b>。<b>不需要客户端密码</b>。<br>换应用时把<b>新 Client ID</b> 填进上面输入框并点「保存配置」即可（页面填的优先，存在本机浏览器）。</p>
     </details>
   </div>
@@ -125,6 +130,7 @@
       <button id="saveAllow" type="button">保存白名单</button>
       <button id="popupLogin" class="ghost" type="button">弹窗登录一次</button>
     </div>
+    <p id="allowFb" class="save-fb" hidden></p>
     <label>贴到别的 HTML 里的代码</label>
     <div class="diag">
       <div class="diag-head"><span>连接代码（内联，无外部文件）</span><button id="copySnip" type="button">复制</button></div>
@@ -170,8 +176,23 @@ $('env').textContent = isWeb
 const CFG_KEY = 'mail_client_cfg_v3', TOK_KEY = 'mail_client_tok', OTP_KEY = 'mail_client_otp',
       LOG_KEY = 'mail_client_log', QUOTA_KEY = 'mail_client_quota';
 function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } }
-function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 function setStatus(msg, type) { $('status').textContent = msg; $('status').className = 'status' + (type ? ' ' + type : ''); }
+
+/* ===== 保存结果反馈：成功/失败都给一句明确的话，不静默 ===== */
+function saveFeedback(id, ok, okMsg, errMsg) {
+  const el = $(id);
+  el.hidden = false;
+  el.className = 'save-fb ' + (ok ? 'ok' : 'err');
+  el.textContent = (ok ? '✅ 保存成功：' : '❌ 保存失败：') + (ok ? okMsg : errMsg);
+  setStatus((ok ? '✅ 保存成功：' : '❌ 保存失败：') + (ok ? okMsg : errMsg), ok ? 'ok' : 'err');
+  return ok;
+}
+/* 写进去再读回来比对，防止隐私模式 / 被当第三方 iframe 时存储被拒却显示成功 */
+function verifySaved(k, expect) {
+  try { return localStorage.getItem(k) === JSON.stringify(expect); } catch (e) { return false; }
+}
+const STORE_TIP = '浏览器存储被禁用（无痕模式、或本页被别的网站当 iframe 嵌入时被拦截）。请在本页自己的标签页里打开并保存，或退出无痕模式。';
 function showDiag(lines) { $('diagText').textContent = lines.join('\n'); $('diag').hidden = false; }
 function hideDiag() { $('diag').hidden = true; $('diagText').textContent = ''; }
 function b64url(buf) {
@@ -208,8 +229,16 @@ function renderLog() {
 (function () { const c = getCfg(); $('cid').value = c.clientID; $('tenant').value = c.tenant; refreshBadge(); })();
 function refreshBadge() { const b = $('cfgBadge'); b.textContent = cfgOk()?'已配置':'未配置'; b.className = 'badge ' + (cfgOk()?'on':'off'); }
 $('saveCfg').onclick = () => {
-  save(CFG_KEY, { clientID: $('cid').value.trim(), tenant: $('tenant').value });
-  refreshBadge(); setStatus(cfgOk() ? '配置已保存 ✅' : '请填 Client ID', cfgOk() ? 'ok' : 'warn');
+  const cid = $('cid').value.trim(), tenant = $('tenant').value;
+  if (!cid) { refreshBadge(); saveFeedback('cfgFb', false, '', 'Client ID 是空的，先填那串 UUID 再保存'); return; }
+  if (!/^[0-9a-fA-F-]{30,40}$/.test(cid)) {
+    saveFeedback('cfgFb', false, '', 'Client ID 格式不像 UUID（应为 xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx），请检查有没有多复制空格或别的文字'); return;
+  }
+  const cfg = { clientID: cid, tenant };
+  const ok = save(CFG_KEY, cfg) && verifySaved(CFG_KEY, cfg);
+  refreshBadge();
+  saveFeedback('cfgFb', ok, 'Client ID ' + cid.slice(0, 8) + '… 已写入本机，账户类型「' +
+    $('tenant').selectedOptions[0].text.split('（')[0] + '」', ok ? '' : STORE_TIP);
 };
 $('copyBtn').onclick = () => {
   const p = navigator.clipboard && navigator.clipboard.writeText($('diagText').textContent);
@@ -442,8 +471,29 @@ addEventListener('message', async ev => {
   $('allowOrigins').value = allowList().join(', ');
   $('saveAllow').onclick = () => {
     const a = $('allowOrigins').value.split(',').map(x => x.trim()).filter(Boolean);
-    save(ALLOW_KEY, a.length ? a : ['*']);
-    setStatus('白名单已保存：' + (a.length ? a.join('、') : '*（不限制）'), 'ok');
+    const final = a.length ? a : ['*'];
+    /* 逐项校验 origin 格式：只能是 * 或 协议://主机[:端口]，不带路径/斜杠/参数 */
+    for (let i = 0; i < final.length; i++) {
+      const o = final[i];
+      if (o === '*') continue;
+      let good = false;
+      try {
+        const u = new URL(o);
+        const rest = o.slice(u.protocol.length + 2);          // 协议后的全部内容
+        good = (u.protocol === 'http:' || u.protocol === 'https:') &&
+          !!u.hostname && !rest.includes('/') && !rest.includes('?') && !rest.includes('#') &&
+          !rest.includes(' ') && !o.includes('\\');
+      } catch (e) {}
+      if (!good) {
+        saveFeedback('allowFb', false, '', '第 ' + (i + 1) + ' 项「' + o + '」格式不对。要写成 ' +
+          'http://你的域名 或 https://你的域名（协议＋域名＋端口，不带路径、不带末尾斜杠），多项用逗号隔开，不限制就填 *');
+        return;
+      }
+    }
+    const ok = save(ALLOW_KEY, final) && verifySaved(ALLOW_KEY, final);
+    $('allowOrigins').value = final.join(', ');
+    saveFeedback('allowFb', ok, '来源白名单已生效：' + final.join('、') +
+      (final.includes('*') ? '（不限制任何页面）' : '（只有这些来源能调用发信）'), ok ? '' : STORE_TIP);
   };
   $('popupLogin').onclick = () => {
     if (!isWeb) { setStatus('先上传到 https 地址再登录', 'warn'); return; }
