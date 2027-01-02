@@ -136,7 +136,7 @@
       <div class="diag-head"><span>连接代码（内联，无外部文件）</span><button id="copySnip" type="button">复制</button></div>
       <pre id="snippet"></pre>
     </div>
-    <p class="hint">调用示例：<code>MailClient.sendCode('a@b.com')</code> 返回 <code>{code, expireAt}</code>；<code>MailClient.send(to, subject, text)</code>；<code>MailClient.ping()</code> 看登录与桥地址。iframe 是隐藏的，不会改变别的页面外观。<br>⚠️ 白名单填 * 时任何页面都能借你这个浏览器里的登录态发信；正式用建议填成 <b>https://你的域名</b>。验证码在前端生成回传，演示/低风险场景可用，生产请接服务端。</p>
+    <p class="hint">调用示例：<code>MailClient.sendCode('a@b.com')</code> 返回 <code>{code, expireAt}</code>；<code>MailClient.send(to, subject, text)</code>；<code>MailClient.ping()</code> 返回 <code>{logged, today, cap, cooldown}</code>。iframe 是隐藏的，不会改变别的页面外观。<br>⚠️ 白名单填 * 时任何页面都能借你这个浏览器里的登录态发信；正式用建议填成 <b>https://你的域名</b>。<br>🛡️ <b>防狂按</b>：总次数不限，但同邮箱 <span id="rateCd"></span> 秒冷却、每邮箱每天 <span id="ratePe"></span> 封、全站每天 <span id="rateCap"></span> 封，<b>发送成功才计 1 次，失败不扣</b>。改文件顶部 <code>RATE</code> 可调。验证码在前端生成回传，演示/低风险场景可用，生产请接服务端。</p>
   </div>
 
   <p id="status" class="status" role="status" aria-live="polite"></p>
@@ -158,7 +158,10 @@
 /* ===== 只改这里，或在页面上第 1 步填（页面填的优先） ===== */
 const DEFAULT_CLIENT_ID = '7278763c-f84e-49bc-9821-1b524339c671';
 const DEFAULT_TENANT = 'consumers';
-const QUOTA_UNLIMITED = true;          // 不限次数（真实上限由微软账户决定）
+const QUOTA_UNLIMITED = true;          // 页面不做总次数限制，只做「防狂按」保护
+/* 防狂按：保护微软账户的每日发信额度，改这几个数就行 */
+const RATE = { dayCap: 200, perEmailDay: 10, cooldownSec: 60 };
+const RATE_KEY = 'mail_client_rate_v1';
 const SCOPES = 'openid profile email offline_access https://graph.microsoft.com/Mail.Send';
 
 /* ===== 工具 ===== */
@@ -208,10 +211,39 @@ function getCfg() {
 function cfgOk() { return !!getCfg().clientID; }
 function authority() { return 'https://login.microsoftonline.com/' + getCfg().tenant + '/oauth2/v2.0'; }
 
-/* ===== 不限次数（真正上限由微软账户决定） ===== */
-function quotaLeft() { return -1; }   // -1 = 无限，供桥协议返回
-function quotaUse() {}                // 不再计数
-function renderQuota() { $('quota').textContent = '次数：不限 ∞'; }
+/* ===== 不限总次数，但做防狂按：只在「发送成功」后计数 ===== */
+function quotaLeft() { return -1; }   // -1 = 页面不做总次数限制，供桥协议兼容
+function todayKey() { return new Date().toLocaleDateString('sv-SE'); }   // 本地日期 YYYY-MM-DD
+function rateState() {
+  const s = load(RATE_KEY, {});
+  return (s.day === todayKey()) ? Object.assign({ day: todayKey(), total: 0, byEmail: {}, last: {} }, s)
+                                : { day: todayKey(), total: 0, byEmail: {}, last: {} };
+}
+/* 发送前检查：返回空串=放行，否则返回给人看的拒绝原因（不消耗微软额度） */
+function rateCheck(to) {
+  const s = rateState(), e = to.toLowerCase();
+  if (s.total >= RATE.dayCap) return '今日发送已达保护上限 ' + RATE.dayCap + ' 封，明天自动恢复';
+  if ((s.byEmail[e] || 0) >= RATE.perEmailDay) return '该邮箱今日已发 ' + RATE.perEmailDay + ' 封，请明天再试';
+  const wait = Math.ceil((RATE.cooldownSec * 1000 - (Date.now() - (s.last[e] || 0))) / 1000);
+  if (wait > 0) return '发送太频繁，' + wait + ' 秒后再试';
+  return '';
+}
+/* 成功才记账：失败一律不扣 */
+function rateUse(to) {
+  const s = rateState(), e = to.toLowerCase();
+  s.total++; s.byEmail[e] = (s.byEmail[e] || 0) + 1; s.last[e] = Date.now();
+  save(RATE_KEY, s); renderQuota();
+}
+function quotaUse(to) { rateUse(to || ''); }
+function renderQuota() {
+  const s = rateState();
+  $('quota').textContent = '次数：不限 ∞ · 今日 ' + s.total + '/' + RATE.dayCap;
+}
+function rateTips(msg) {
+  return ['防狂按拦截（未发出邮件，也没扣额度）：' + msg,
+    '· 想调松紧：改文件顶部 RATE 里的 dayCap / perEmailDay / cooldownSec',
+    '· 这套限制只保护你的微软账户额度，失败不计数、成功才记 1 次'];
+}
 
 /* ===== 日志 ===== */
 function addLog(text, ok) {
@@ -319,7 +351,7 @@ const MailClient = {
           body: { contentType: 'Text', content: content },
           toRecipients: [{ emailAddress: { address: to } }]
         },
-        saveToSentItems: false
+        saveToSentItems: true   // 存进「已发送」，方便你确认到底有没有发出去
       })
     });
     const text = await res.text().catch(() => '');
@@ -334,7 +366,9 @@ function diagnose(status, body) {
     '· 确认重定向 URI 在 Azure 里是「单页应用程序(SPA)」类型，且地址与本页完全一致',
     '· 检查平台 CSP 是否禁了跨域 fetch，关掉广告拦截',
     '· file:// 打开不行，必须用 https://你的域名'];
-  if (status === -1) return ['还没登录或登录已过期，点右上角「登录微软账户」。'];
+  if (status === -1) return ['还没登录或登录已过期，点右上角「登录微软账户」。',
+    '· 若本页被别的域名当隐藏 iframe 嵌着，浏览器会拦第三方存储，令牌读不到',
+    '· 用同一个浏览器在本页自己的标签页登录一次；最稳是让桥页和调用页同一个域名'];
   if (status === 400 && (t.includes('redirect_uri') || t.includes('invalid_client'))) return ['应用注册配置不对（400）。',
     '· 重定向 URI 必须逐字等于：' + REDIRECT_URI,
     '· 平台必须选 SPA，账户类型要与页面选的一致',
@@ -355,11 +389,13 @@ function diagnose(status, body) {
 /* ===== 统一发送出口 ===== */
 async function doSend(to, subject, content, okMsg, btn) {
   if (!cfgOk()) { setStatus('先在第 1 步填 Client ID 并保存', 'warn'); return false; }
+  const blocked = rateCheck(to);
+  if (blocked) { setStatus('被防狂按拦截，未发出', 'warn'); showDiag(rateTips(blocked)); return false; }
   btn.disabled = true; const old = btn.textContent; btn.textContent = '发送中…';
   setStatus('', ''); hideDiag();
   try {
     const r = await MailClient.send(to, subject, content);
-    quotaUse();
+    quotaUse(to);
     setStatus(okMsg, 'ok'); addLog(okMsg + '（HTTP ' + r.status + '）', true);
     return true;
   } catch (err) {
@@ -419,8 +455,8 @@ function allowList() { return load(ALLOW_KEY, ['*']); }
 function originAllowed(o) { const a = allowList(); return a.includes('*') || a.includes(o); }
 function bridgeError(e) {
   const status = e.status ?? 0, body = e.body || e.message || '';
-  return { status, message: (status === -1 ? '未登录' : 'HTTP ' + status), body,
-           tips: diagnose(status, body) };
+  return { status, message: (status === -1 ? '未登录' : status === 429 && e.tips ? '被防狂按拦截' : 'HTTP ' + status), body,
+           tips: e.tips || diagnose(status, body) };
 }
 addEventListener('message', async ev => {
   const m = ev.data;
@@ -434,11 +470,22 @@ addEventListener('message', async ev => {
   try {
     if (!isWeb) throw Object.assign(new Error('桥必须挂在 https 地址上'), { status: 0 });
     if (m.method === 'ping') {
+      const s = rateState();
       out.result = { ok: true, version: 1, bridge: REDIRECT_URI,
-                     logged: !!load(TOK_KEY, {}).access, quota: quotaLeft() };
+                     logged: !!load(TOK_KEY, {}).access, quota: quotaLeft(),
+                     today: s.total, cap: RATE.dayCap, cooldown: RATE.cooldownSec };
     } else if (m.method === 'send' || m.method === 'sendCode') {
       const to = String(m.to || '').trim();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw Object.assign(new Error('收件邮箱不合法'), { status: 400 });
+      const blocked = rateCheck(to);
+      if (blocked) { const e = new Error(blocked); e.status = 429; e.tips = rateTips(blocked); throw e; }
+      if (!load(TOK_KEY, {}).access) {
+        const e = new Error('桥里读不到登录令牌'); e.status = -1;
+        e.tips = ['桥页活着但没拿到令牌。最常见原因：它被别的域名当隐藏 iframe 嵌入，浏览器拦了第三方存储。',
+          '· 用同一个浏览器，在「自己的标签页」打开 ' + REDIRECT_URI + ' 登录一次',
+          '· 根治办法：把本文件放到调用页同一个域名下（如 https://你的域名/mail/index.html），iframe 就不再是第三方'];
+        throw e;
+      }
       const code = m.method === 'sendCode' ? genCode() : '';
       const subject = m.method === 'sendCode'
         ? (String(m.subject || '你的验证码')) : (String(m.subject || '（无主题）'));
@@ -446,7 +493,7 @@ addEventListener('message', async ev => {
         ? ('验证码：' + code + '\n5 分钟内有效。若非本人操作请忽略。')
         : String(m.text ?? '');
       const r = await MailClient.send(to, subject, text);
-      quotaUse();
+      quotaUse(to);
       const expireAt = Date.now() + VALID_FOR;
       addLog('[桥] ' + (m.method === 'sendCode' ? '验证码' : '邮件') + ' → ' + to, true);
       out.result = m.method === 'sendCode'
@@ -469,6 +516,9 @@ addEventListener('message', async ev => {
 (function () {
   $('bridgeHint').value = REDIRECT_URI || '（当前不是网页地址，先上传）';
   $('allowOrigins').value = allowList().join(', ');
+  $('rateCd').textContent = RATE.cooldownSec;
+  $('ratePe').textContent = RATE.perEmailDay;
+  $('rateCap').textContent = RATE.dayCap;
   $('saveAllow').onclick = () => {
     const a = $('allowOrigins').value.split(',').map(x => x.trim()).filter(Boolean);
     const final = a.length ? a : ['*'];
